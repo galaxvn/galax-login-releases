@@ -43,6 +43,15 @@ jobs:
           mkdir -p dist
           curl -fsS "$(jq -r .setup_url manifest.json)" -o "dist/Galax-Login-$V-Setup.exe"
           echo "$(jq -r .sha256 manifest.json)  dist/Galax-Login-$V-Setup.exe" | sha256sum -c -
+          # The SHA-256 above comes from the same server as the file, so it only catches a broken
+          # download. The Ed25519 signature is what proves the release workflow built it: the key that
+          # signs never sits on that server. Unsigned or wrongly signed → nothing is published.
+          SIG=$(jq -r '.setup_sig_v2 // empty' manifest.json)
+          [ -n "$SIG" ] || { echo "::error::installer v$V has no signature (setup_sig_v2)"; exit 1; }
+          printf '%s' "$SIG" | base64 -d > "$RUNNER_TEMP/setup.sig"
+          { printf 'galax-login-setup\n%s\n' "$V"; cat "dist/Galax-Login-$V-Setup.exe"; } > "$RUNNER_TEMP/setup.msg"
+          openssl pkeyutl -verify -pubin -inkey release-signing.pub.pem -rawin -in "$RUNNER_TEMP/setup.msg" -sigfile "$RUNNER_TEMP/setup.sig"
+          cp "$RUNNER_TEMP/setup.sig" "dist/Galax-Login-$V-Setup.exe.sig"
           cp "dist/Galax-Login-$V-Setup.exe" dist/Galax-Login-Setup.exe
 
       - name: Publish the Release
@@ -51,11 +60,11 @@ jobs:
           set -euo pipefail
           V="${{ steps.m.outputs.version }}"
           SHA=$(jq -r .sha256 manifest.json)
-          printf 'Bản cài Windows (10/11, 64-bit) của Galax Login %s.\n\nSHA-256: `%s`\n\nTrang tải: https://tranhuongk.github.io/galax-login\n' "$V" "$SHA" > notes.md
+          printf 'Bản cài Windows (10/11, 64-bit) của Galax Login %s.\n\nSHA-256: `%s`\n\nĐã kiểm chữ ký Ed25519 bằng `release-signing.pub.pem` trong repo này (file `.sig` đi kèm).\n\nTrang tải: https://tranhuongk.github.io/galax-login\n' "$V" "$SHA" > notes.md
           # Keeps this repo active (GitHub pauses schedules in public repos idle for 60 days).
           echo "$V" > LATEST
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add LATEST && git commit -m "release v$V" && git push
-          gh release create "v$V" dist/Galax-Login-$V-Setup.exe dist/Galax-Login-Setup.exe \
+          gh release create "v$V" dist/Galax-Login-$V-Setup.exe dist/Galax-Login-$V-Setup.exe.sig dist/Galax-Login-Setup.exe \
             --title "Galax Login $V" --notes-file notes.md --latest
