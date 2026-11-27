@@ -1,0 +1,61 @@
+name: Mirror Galax Login installer
+
+# Every 15 minutes: if the release server has a version not yet released here, download its installer,
+# check the SHA-256 and publish it as the latest Release. No secret needed (this repo's own token).
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      MANIFEST: https://dl.103-75-184-121.sslip.io/galax/latest.json
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read the latest version
+        id: m
+        run: |
+          set -euo pipefail
+          curl -fsS "$MANIFEST" -o manifest.json
+          cat manifest.json
+          V=$(jq -r .version manifest.json)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $V"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Download and verify the installer
+        if: steps.m.outputs.new == 'true'
+        run: |
+          set -euo pipefail
+          V="${{ steps.m.outputs.version }}"
+          mkdir -p dist
+          curl -fsS "$(jq -r .setup_url manifest.json)" -o "dist/Galax-Login-$V-Setup.exe"
+          echo "$(jq -r .sha256 manifest.json)  dist/Galax-Login-$V-Setup.exe" | sha256sum -c -
+          cp "dist/Galax-Login-$V-Setup.exe" dist/Galax-Login-Setup.exe
+
+      - name: Publish the Release
+        if: steps.m.outputs.new == 'true'
+        run: |
+          set -euo pipefail
+          V="${{ steps.m.outputs.version }}"
+          SHA=$(jq -r .sha256 manifest.json)
+          printf 'Bản cài Windows (10/11, 64-bit) của Galax Login %s.\n\nSHA-256: `%s`\n\nTrang tải: https://tranhuongk.github.io/galax-login\n' "$V" "$SHA" > notes.md
+          # Keeps this repo active (GitHub pauses schedules in public repos idle for 60 days).
+          echo "$V" > LATEST
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LATEST && git commit -m "release v$V" && git push
+          gh release create "v$V" dist/Galax-Login-$V-Setup.exe dist/Galax-Login-Setup.exe \
+            --title "Galax Login $V" --notes-file notes.md --latest
